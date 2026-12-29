@@ -1,0 +1,6 @@
+$pid_val = <your_pid>
+for ($i = 1; $i -le 10; $i++) {
+    $ts = Get-Date -Format "yyyyMMdd_HHmmss"
+    jstack -l $pid_val > "threaddump_${pid_val}_${ts}.txt"
+    Start-Sleep -Seconds 15
+}

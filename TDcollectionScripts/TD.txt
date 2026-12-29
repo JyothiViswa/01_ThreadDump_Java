@@ -1,0 +1,82 @@
+1. Find the Java Process ID (PID)
+Run jps -l (or ps -ef | grep java) to get your <PID>.
+
+Quick Tips
+Same user: Run the command as the same user that owns the Java process, otherwise jstack/jcmd will fail to attach.
+
+Force flag: If the JVM is completely hung/unresponsive, use jstack -F -l $PID (though avoid -F unless necessary, as it pauses the JVM).
+
+Containers (Docker/K8s): Prefix the command with docker exec <container> or kubectl exec <pod> --.
+
+-===========-----
+Here is a Bash script that captures both a Java thread dump (jcmd or jstack) and top -H per-thread CPU usage every 15 seconds, saving them in a timestamped folder.
+
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Usage: ./capture_td_and_cpu.sh <PID> [COUNT] [INTERVAL_SEC]
+PID="${1:-}"
+COUNT="${2:-10}"
+INTERVAL="${3:-15}"
+
+if [[ -z "$PID" ]]; then
+  echo "Usage: $0 <JAVA_PID> [COUNT=10] [INTERVAL_SEC=15]"
+  exit 1
+fi
+
+if ! kill -0 "$PID" 2>/dev/null; then
+  echo "Error: Process $PID is not running or you lack permission."
+  exit 1
+fi
+
+# Prefer jcmd if available, fallback to jstack
+if command -v jcmd >/dev/null 2>&1; then
+  DUMP_CMD="jcmd $PID Thread.print -l"
+elif command -v jstack >/dev/null 2>&1; then
+  DUMP_CMD="jstack -l $PID"
+else
+  echo "Error: Neither jcmd nor jstack found in PATH."
+  exit 1
+fi
+
+OUT_DIR="jvm_diag_${PID}_$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$OUT_DIR"
+
+echo "Capturing $COUNT snapshots every ${INTERVAL}s for PID $PID into ./$OUT_DIR"
+
+for i in $(seq 1 "$COUNT"); do
+  TS=$(date +%Y%m%d_%H%M%S)
+  echo "[$i/$COUNT] Capturing at $TS..."
+
+  # 1. Per-thread CPU snapshot (batch mode, 1 iteration)
+  top -b -H -n 1 -p "$PID" > "${OUT_DIR}/topH_${PID}_${TS}.txt"
+
+  # 2. Java thread dump
+  $DUMP_CMD > "${OUT_DIR}/threaddump_${PID}_${TS}.txt"
+
+  if [[ "$i" -lt "$COUNT" ]]; then
+    sleep "$INTERVAL"
+  fi
+done
+
+echo "Done. Files saved in ./$OUT_DIR"
+
+How to Run It
+--------------
+chmod +x capture_td_and_cpu.sh
+
+# Example: 10 snapshots, 15 seconds apart (defaults)
+./capture_td_and_cpu.sh <JAVA_PID>
+
+# Example: 20 snapshots, 15 seconds apart
+./capture_td_and_cpu.sh <JAVA_PID> 20 15
+
+Correlating top -H with the Thread Dump
+Open topH_<PID>_<TS>.txt and note the decimal PID (actually the OS thread ID / LWP) of the thread consuming high CPU.
+
+Convert that decimal ID to hexadecimal:
+
+Bash
+printf "0x%x\n" <THREAD_PID>
+Search for that hex value as nid=0x... in the matching threaddump_<PID>_<TS>.txt file.
+
